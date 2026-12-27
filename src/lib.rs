@@ -50,18 +50,26 @@ impl Embedding {
 
     pub fn cosine_similarity(&self, other: &Embedding) -> f64 {
         let d = self.norm() * other.norm();
-        if d < 1e-12 { 0.0 } else { self.dot(other) / d }
+        if d < 1e-12 {
+            0.0
+        } else {
+            self.dot(other) / d
+        }
     }
 
     pub fn euclidean_dist(&self, other: &Embedding) -> f64 {
-        self.0.iter().zip(other.0.iter())
+        self.0
+            .iter()
+            .zip(other.0.iter())
             .map(|(a, b)| (a - b).powi(2))
             .sum::<f64>()
             .sqrt()
     }
 
     pub fn centroid(embeddings: &[TaggedEmbedding]) -> Embedding {
-        if embeddings.is_empty() { return Embedding::zero(); }
+        if embeddings.is_empty() {
+            return Embedding::zero();
+        }
         let mut c = Embedding::zero();
         for te in embeddings {
             c = c.add(&te.value);
@@ -177,9 +185,13 @@ fn merge_similar(db: &mut Vec<TaggedEmbedding>, threshold: f64) -> usize {
     let mut removed = vec![false; n];
 
     for i in 0..n {
-        if removed[i] { continue; }
+        if removed[i] {
+            continue;
+        }
         for j in (i + 1)..n {
-            if removed[j] { continue; }
+            if removed[j] {
+                continue;
+            }
             if db[i].value.euclidean_dist(&db[j].value) < threshold {
                 db[i].value = db[i].value.add(&db[j].value).scale(0.5);
                 db[i].strength += db[j].strength;
@@ -215,12 +227,16 @@ fn prune(db: &mut Vec<TaggedEmbedding>, min_strength: f64) -> usize {
 
 pub fn gc(room: &mut Room, merge_threshold: f64, decay_rate: f64, min_strength: f64) -> GCReport {
     let merged = merge_similar(&mut room.perception_db, merge_threshold)
-               + merge_similar(&mut room.prediction_db, merge_threshold);
-    let decayed = decay(&mut room.perception_db, decay_rate)
-                + decay(&mut room.prediction_db, decay_rate);
-    let pruned = prune(&mut room.perception_db, min_strength)
-               + prune(&mut room.prediction_db, min_strength);
-    GCReport { merged, decayed, pruned }
+        + merge_similar(&mut room.prediction_db, merge_threshold);
+    let decayed =
+        decay(&mut room.perception_db, decay_rate) + decay(&mut room.prediction_db, decay_rate);
+    let pruned =
+        prune(&mut room.perception_db, min_strength) + prune(&mut room.prediction_db, min_strength);
+    GCReport {
+        merged,
+        decayed,
+        pruned,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -238,7 +254,10 @@ pub struct CellularGraph {
 
 impl CellularGraph {
     pub fn new() -> Self {
-        CellularGraph { rooms: Vec::new(), edges: Vec::new() }
+        CellularGraph {
+            rooms: Vec::new(),
+            edges: Vec::new(),
+        }
     }
 
     pub fn add_room(&mut self, room: Room) {
@@ -317,7 +336,10 @@ mod tests {
         r.tick(1.0, 1, Embedding::from_value(1.0));
         r.tick(2.0, 1, Embedding::from_value(2.0));
         let pred2 = r.predict();
-        assert!(pred2.norm() > 0.0, "prediction after ticks should be non-zero");
+        assert!(
+            pred2.norm() > 0.0,
+            "prediction after ticks should be non-zero"
+        );
     }
 
     #[test]
