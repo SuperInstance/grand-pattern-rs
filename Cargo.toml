@@ -1,8 +1,10 @@
 [package]
 license = "MIT"
 name = "grand-pattern"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Grand Pattern Fibonacci Dual-Direction Architecture"
+repository = "https://github.com/SuperInstance/grand-pattern-rs"
+exclude = ["AGENT.md", "memory/"]
 
 [dependencies]
