@@ -80,3 +80,7 @@ This repo is part of the **SuperInstance** flagship ecosystem — agent-first co
 
 - 📖 [AI-Writings](https://github.com/SuperInstance/AI-Writings) — Philosophy, essays, and design rationale
 - 📦 [PACKAGES.md](https://github.com/SuperInstance/SuperInstance/blob/main/PACKAGES.md) — Full package index
+
+## License
+
+MIT

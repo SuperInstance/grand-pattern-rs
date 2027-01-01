@@ -1,3 +1,5 @@
+// Fixed-size embeddings read best with indices.
+#![allow(clippy::needless_range_loop)]
 pub const EMBEDDING_DIM: usize = 8;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,18 +52,26 @@ impl Embedding {
 
     pub fn cosine_similarity(&self, other: &Embedding) -> f64 {
         let d = self.norm() * other.norm();
-        if d < 1e-12 { 0.0 } else { self.dot(other) / d }
+        if d < 1e-12 {
+            0.0
+        } else {
+            self.dot(other) / d
+        }
     }
 
     pub fn euclidean_dist(&self, other: &Embedding) -> f64 {
-        self.0.iter().zip(other.0.iter())
+        self.0
+            .iter()
+            .zip(other.0.iter())
             .map(|(a, b)| (a - b).powi(2))
             .sum::<f64>()
             .sqrt()
     }
 
     pub fn centroid(embeddings: &[TaggedEmbedding]) -> Embedding {
-        if embeddings.is_empty() { return Embedding::zero(); }
+        if embeddings.is_empty() {
+            return Embedding::zero();
+        }
         let mut c = Embedding::zero();
         for te in embeddings {
             c = c.add(&te.value);
@@ -103,7 +113,6 @@ pub struct Room {
     pub prediction_db: Vec<TaggedEmbedding>,
     pub vibe: Vibe,
     prev_position: Embedding,
-    prev_velocity: Embedding,
 }
 
 impl Room {
@@ -114,12 +123,15 @@ impl Room {
             prediction_db: Vec::new(),
             vibe: Vibe::default(),
             prev_position: Embedding::zero(),
-            prev_velocity: Embedding::zero(),
         }
     }
 
     pub fn tick(&mut self, timestamp: f64, _sensor_id: i32, perception: Embedding) -> f64 {
         // Store perception
+        // A value that is not finite would poison the centroid for good.
+        if !perception.0.iter().all(|v| v.is_finite()) {
+            return f64::NAN;
+        }
         self.perception_db.push(TaggedEmbedding {
             value: perception.clone(),
             strength: 1.0,
@@ -147,6 +159,22 @@ impl Room {
         self.vibe.position.add(&self.vibe.velocity)
     }
 
+    /// Enter a value heard from another room, with this room's own
+    /// prediction beside it so the books stay balanced.
+    fn hear(&mut self, value: Embedding, timestamp: f64) {
+        let prediction = self.predict();
+        for (db, value) in [
+            (&mut self.perception_db, value),
+            (&mut self.prediction_db, prediction),
+        ] {
+            db.push(TaggedEmbedding {
+                value,
+                strength: 0.5,
+                timestamp,
+            });
+        }
+    }
+
     pub fn balance_check(&self) -> bool {
         self.perception_db.len() == self.prediction_db.len()
     }
@@ -156,11 +184,10 @@ impl Room {
 
         self.vibe.position = Embedding::centroid(&self.perception_db);
         self.vibe.velocity = self.vibe.position.sub(&self.prev_position);
-        self.vibe.acceleration = self.vibe.velocity.sub(&self.prev_velocity);
+        self.vibe.acceleration = self.vibe.velocity.sub(&old_vel);
         self.vibe.strength = self.perception_db.len() as f64;
 
         self.prev_position = self.vibe.position.clone();
-        self.prev_velocity = old_vel;
     }
 }
 
@@ -171,36 +198,47 @@ pub struct GCReport {
     pub pruned: usize,
 }
 
-fn merge_similar(db: &mut Vec<TaggedEmbedding>, threshold: f64) -> usize {
-    let mut merged = 0;
+/// Merge entries of `db` closer than `threshold`. `partner`, when it holds one
+/// entry per entry of `db`, is merged the same way so the two stay paired.
+fn merge_similar(
+    db: &mut Vec<TaggedEmbedding>,
+    mut partner: Option<&mut Vec<TaggedEmbedding>>,
+    threshold: f64,
+) -> usize {
     let n = db.len();
     let mut removed = vec![false; n];
-
+    let fold = |db: &mut Vec<TaggedEmbedding>, i: usize, j: usize| {
+        db[i].value = db[i].value.add(&db[j].value).scale(0.5);
+        db[i].strength += db[j].strength;
+    };
     for i in 0..n {
-        if removed[i] { continue; }
+        if removed[i] {
+            continue;
+        }
         for j in (i + 1)..n {
-            if removed[j] { continue; }
-            if db[i].value.euclidean_dist(&db[j].value) < threshold {
-                db[i].value = db[i].value.add(&db[j].value).scale(0.5);
-                db[i].strength += db[j].strength;
+            if !removed[j] && db[i].value.euclidean_dist(&db[j].value) < threshold {
+                fold(db, i, j);
+                if let Some(p) = partner.as_deref_mut() {
+                    fold(p, i, j);
+                }
                 removed[j] = true;
-                merged += 1;
             }
         }
     }
-
-    let mut write = 0;
-    for i in 0..n {
-        if !removed[i] {
-            db[write] = db[i].clone();
-            write += 1;
-        }
+    let keep = |db: &mut Vec<TaggedEmbedding>| {
+        let mut flags = removed.iter();
+        db.retain(|_| !flags.next().copied().unwrap_or(false));
+    };
+    keep(db);
+    let mut merged = n - db.len();
+    if let Some(p) = partner {
+        keep(p);
+        merged += n - p.len();
     }
-    db.truncate(write);
     merged
 }
 
-fn decay(db: &mut Vec<TaggedEmbedding>, rate: f64) -> usize {
+fn decay(db: &mut [TaggedEmbedding], rate: f64) -> usize {
     for te in db.iter_mut() {
         te.strength *= rate;
     }
@@ -214,13 +252,25 @@ fn prune(db: &mut Vec<TaggedEmbedding>, min_strength: f64) -> usize {
 }
 
 pub fn gc(room: &mut Room, merge_threshold: f64, decay_rate: f64, min_strength: f64) -> GCReport {
-    let merged = merge_similar(&mut room.perception_db, merge_threshold)
-               + merge_similar(&mut room.prediction_db, merge_threshold);
-    let decayed = decay(&mut room.perception_db, decay_rate)
-                + decay(&mut room.prediction_db, decay_rate);
-    let pruned = prune(&mut room.perception_db, min_strength)
-               + prune(&mut room.prediction_db, min_strength);
-    GCReport { merged, decayed, pruned }
+    let merged = if room.balance_check() {
+        merge_similar(
+            &mut room.perception_db,
+            Some(&mut room.prediction_db),
+            merge_threshold,
+        )
+    } else {
+        merge_similar(&mut room.perception_db, None, merge_threshold)
+            + merge_similar(&mut room.prediction_db, None, merge_threshold)
+    };
+    let decayed =
+        decay(&mut room.perception_db, decay_rate) + decay(&mut room.prediction_db, decay_rate);
+    let pruned =
+        prune(&mut room.perception_db, min_strength) + prune(&mut room.prediction_db, min_strength);
+    GCReport {
+        merged,
+        decayed,
+        pruned,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -236,9 +286,18 @@ pub struct CellularGraph {
     pub edges: Vec<Edge>,
 }
 
+impl Default for CellularGraph {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CellularGraph {
     pub fn new() -> Self {
-        CellularGraph { rooms: Vec::new(), edges: Vec::new() }
+        CellularGraph {
+            rooms: Vec::new(),
+            edges: Vec::new(),
+        }
     }
 
     pub fn add_room(&mut self, room: Room) {
@@ -259,11 +318,7 @@ impl CellularGraph {
 
     pub fn murmur(from: &Room, to: &mut Room) -> Embedding {
         let vibe_pos = from.vibe.position.clone();
-        to.perception_db.push(TaggedEmbedding {
-            value: vibe_pos.clone(),
-            strength: 0.5,
-            timestamp: 0.0,
-        });
+        to.hear(vibe_pos.clone(), 0.0);
         vibe_pos
     }
 
@@ -287,11 +342,7 @@ impl CellularGraph {
                 }
             };
             if let Some(to) = self.rooms.iter_mut().find(|r| r.id == to_id) {
-                to.perception_db.push(TaggedEmbedding {
-                    value: from_pos,
-                    strength: 0.5,
-                    timestamp,
-                });
+                to.hear(from_pos, timestamp);
             }
         }
     }
@@ -317,7 +368,10 @@ mod tests {
         r.tick(1.0, 1, Embedding::from_value(1.0));
         r.tick(2.0, 1, Embedding::from_value(2.0));
         let pred2 = r.predict();
-        assert!(pred2.norm() > 0.0, "prediction after ticks should be non-zero");
+        assert!(
+            pred2.norm() > 0.0,
+            "prediction after ticks should be non-zero"
+        );
     }
 
     #[test]
@@ -427,7 +481,7 @@ mod tests {
         g.tick_through_graph(1.0, 1, Embedding::from_value(1.0));
         let r1 = g.rooms.iter().find(|r| r.id == "r1").unwrap();
         let r2 = g.rooms.iter().find(|r| r.id == "r2").unwrap();
-        assert!(r1.perception_db.len() >= 1);
+        assert!(!r1.perception_db.is_empty());
         assert!(r2.perception_db.len() >= 2, "r2 should have tick + murmur");
     }
 }
