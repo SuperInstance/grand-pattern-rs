@@ -1,85 +1,92 @@
-# Grand Pattern - Rust Implementation
+# Grand Pattern
 
-Fibonacci Dual-Direction Architecture — a cellular graph system with dual perception/prediction databases.
+Learns what is normal for a stream of readings and tells you how surprising each new one
+is. Several watchers, called rooms, can pass what they have seen to each other.
 
-## Architecture
+The crate is called `grand-pattern`; this repository is `grand-pattern-rs`. No dependencies.
 
-- **Perception DB (Z_in)**: stores incoming sensor embeddings
-- **Prediction DB (Z_out)**: stores predicted future embeddings
-- **JEPA mapping**: cross-DB comparison, computes prediction error (surprise)
-- **Double-entry bookkeeping**: every tick updates BOTH databases, must balance
-- **Vibe**: (position, velocity, acceleration) tuple on the embedding manifold
-- **GC**: 3-phase (merge similar → decay old → prune weak)
-- **Cellular graph**: rooms as nodes, algorithms as edges, murmur as gossip protocol
+## Quick start
 
-## Test
-
-```bash
-cargo test
+```toml
+[dependencies]
+grand-pattern = "0.2"
 ```
 
-## Dependencies
+```rust
+use grand_pattern::{Embedding, Room};
 
-None. Pure Rust, no external crates.
+let mut room = Room::new("engine");
 
-## Ecosystem
+// A reading is 8 numbers. Here: temperature and revs, the rest unused.
+let normal = Embedding([0.7, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+let odd = Embedding([0.7, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
 
-This repo is part of the **SuperInstance** flagship ecosystem — agent-first computation, constraint theory, and self-improving runtimes.
+for t in 0..10 {
+    room.tick(t as f64, 0, normal.clone()); // time, sensor number, reading
+}
 
-### FLUX Runtime Family
+// tick returns the surprise: how far the reading is from what the room expected.
+let usual = room.tick(10.0, 0, normal.clone());
+let surprise = room.tick(11.0, 0, odd);
+assert!(usual < 0.01);
+assert!(surprise > 2.0);
+```
 
-| Repo | Language | Description |
-|------|----------|-------------|
-| [flux-runtime](https://github.com/SuperInstance/flux-runtime) | Python | Full FLUX runtime: markdown→bytecode, 2037 tests, zero deps |
-| [flux-core](https://github.com/SuperInstance/flux-core) | Rust | Register-based bytecode VM, deterministic agent computation |
-| [flux-js](https://github.com/SuperInstance/flux-js) | JavaScript | FLUX VM for Node.js and browsers, ~400ns/iter |
-| [flux-compiler](https://github.com/SuperInstance/flux-compiler) | Rust/Python | Formal-methods compiler for safety-critical codegen |
-| [flux-vm](https://github.com/SuperInstance/flux-vm) | Rust | Stack-based constraint-checking VM, 50 opcodes, Turing-incomplete |
+The first readings are always surprising, because the room has nothing to compare them
+with. Ignore the first few. `cargo run --example spot_the_odd_one` shows it on a longer run.
 
-### PLATO Engine Family
+## Rooms that talk
 
-| Repo | Language | Description |
-|------|----------|-------------|
-| [plato-server](https://github.com/SuperInstance/plato-server) | Python | Knowledge tiles, fleet sync via Matrix, HTTP API |
-| [plato-engine-block](https://github.com/SuperInstance/plato-engine-block) | Rust | Original room runtime: no_std + alloc, builder pattern |
-| [plato-engine-block-c](https://github.com/SuperInstance/plato-engine-block-c) | C99 | Embedded reference: zero heap alloc, bare-metal portable |
-| [plato-engine-block-elixir](https://github.com/SuperInstance/plato-engine-block-elixir) | Elixir | BEAM supervision trees, fault tolerance, hot reload |
-| [plato-runtime-kernel](https://github.com/SuperInstance/plato-runtime-kernel) | Rust | Spatial model: tensor grid, batons, assertion traps |
+```rust
+use grand_pattern::{CellularGraph, Embedding, Room};
 
-### Constraint / Theory Family
+let mut a = Room::new("bow");
+let mut b = Room::new("stern");
+let reading = Embedding([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+a.tick(0.0, 0, reading.clone());
 
-| Repo | Language | Description |
-|------|----------|-------------|
-| [categorical-agents](https://github.com/SuperInstance/categorical-agents) | Rust | Category theory for agent composition (functors, naturality) |
-| [cuda-constraint-engine](https://github.com/SuperInstance/cuda-constraint-engine) | CUDA/C | GPU constraint checking at 1B+ constraints/sec |
-| [grand-pattern-rs](https://github.com/SuperInstance/grand-pattern-rs) | Rust | Fibonacci dual-direction cellular graph architecture |
-| [lau-hodge-theory](https://github.com/SuperInstance/lau-hodge-theory) | Rust | Hodge decomposition, Betti numbers, spectral sequences |
-| [ternary-science](https://github.com/SuperInstance/ternary-science) | Rust | Experimental evidence for ternary intelligence, 5 conservation laws |
+let heard = CellularGraph::murmur(&a, &mut b); // the stern hears the bow's average
+assert_eq!(heard, reading);
+assert_eq!(b.perception_db.len(), 1);
+```
 
-### Agent / Infrastructure Family
+## How it works
 
-| Repo | Language | Description |
-|------|----------|-------------|
-| [construct-core](https://github.com/SuperInstance/construct-core) | Rust | Layered trait system: bare-metal → alloc → async agent runtime |
-| [crab](https://github.com/SuperInstance/crab) | Bash | Agent shell for repo entry/leave (MUD-room metaphor) |
-| [exocortex](https://github.com/SuperInstance/exocortex) | Rust | Persistent cognitive substrate, S3-compatible memory |
-| [git-agent](https://github.com/SuperInstance/git-agent) | Python | The repo IS the agent — autonomous lifecycle via Git |
-| [capitaine-1](https://github.com/SuperInstance/capitaine-1) | TypeScript | Git-native repo-agent, Cloudflare Workers heartbeat |
-| [codespace-edge-rd](https://github.com/SuperInstance/codespace-edge-rd) | Research | Codespace→Edge agent lifecycle and yoke transfer protocols |
-| [git-agent-codespace](https://github.com/SuperInstance/git-agent-codespace) | DevContainer | One-click Codespace template for Git-Agent runtimes |
+- **A room keeps two lists**: what it saw (`perception_db`) and what it expected at that
+  moment (`prediction_db`). One entry goes into each per tick, so they stay the same length.
+  `balance_check()` tests that.
+- **It expects** the average of all it has seen, plus the last change in that average. The
+  average is in `vibe.position`, the change in `vibe.velocity`.
+- **Surprise** is the straight-line distance between the two. Scale your eight numbers so
+  that a difference of 1 matters about equally in each.
+- **The lists grow** with every tick. Call `gc` now and then: it merges entries that are
+  close together, weakens all of them, and drops the weak ones.
+- **The average moves slowly** once there are many entries. This suits "what is usual here",
+  not fast-changing signals.
 
-### Registries
+## API
 
-| Registry | Package | Install |
-|----------|---------|---------|
-| **PyPI** | `flux-vm` | `pip install flux-vm` |
-| **crates.io** | `fluxvm` | `cargo add fluxvm` |
-| **npm** | `flux-js` | `npm install flux-js` *(coming soon)* |
+| Call | Result |
+|---|---|
+| `Embedding([f64; 8])`, `Embedding::zero()` | a reading; also `.add`, `.sub`, `.scale`, `.norm`, `.euclidean_dist`, `.cosine_similarity` |
+| `Room::new(id)` | an empty room |
+| `.tick(time, sensor_id, reading)` | the surprise, `f64`. NaN, with nothing stored, if a number in the reading is not finite. `sensor_id` is not used yet |
+| `.predict()` | what the room expects next |
+| `gc(&mut room, merge_distance, decay, min_strength)` | a `GCReport`: how many were `merged`, `decayed` and `pruned`. `decay` of 0.9 keeps 90% |
+| `CellularGraph::new()`, `.add_room(room)`, `.add_edge(from, to, 0)` | rooms joined by one-way links. The last number is a label of your own |
+| `.tick_through_graph(time, sensor_id, reading)` | gives every room the reading, then passes averages along the links |
+| `.find_room(id)` | `Option<&mut Room>` |
+| `CellularGraph::murmur(&from, &mut to)` | one room tells another its average; returns it |
+| `CellularGraph::cross_room_correlation(&a, &b)` | how alike two rooms' averages are, -1 to 1 |
 
-### Philosophy & Architecture
+## Where it fits
 
-- 📖 [AI-Writings](https://github.com/SuperInstance/AI-Writings) — Philosophy, essays, and design rationale
-- 📦 [PACKAGES.md](https://github.com/SuperInstance/SuperInstance/blob/main/PACKAGES.md) — Full package index
+- [grand-pattern-core](https://github.com/SuperInstance/grand-pattern-core) is the same idea with parts you can swap.
+- [grand-pattern-topology](https://github.com/SuperInstance/grand-pattern-topology) tests which way of linking rooms works best.
+- [flux-perception](https://github.com/SuperInstance/flux-perception) combines several sensors into one value. Use it first if your sensors measure the same thing.
+- [newest-only](https://github.com/SuperInstance/newest-only) keeps old readings out before they reach a room.
+
+See [CHANGELOG.md](CHANGELOG.md) for changes.
 
 ## License
 
